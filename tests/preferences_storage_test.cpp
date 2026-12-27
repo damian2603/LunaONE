@@ -137,10 +137,13 @@ int main()
         std::getline(in, first);
         std::getline(in, second);
         in.close();
+        // From the video-tuning mark to the Select combinations; the
+        // downsampling and transport-cc switches follow them.
         const auto suffix = std::string(" 1 100 100 100 100 50 100 0 0 0 0");
-        assert(second.size() > suffix.size() && second.ends_with(suffix));
+        const auto mark = second.rfind(suffix);
+        assert(mark != std::string::npos && mark > 0);
         std::ofstream out(directory / "playback_preferences.txt");
-        out << first << '\n' << second.substr(0, second.size() - suffix.size()) << '\n';
+        out << first << '\n' << second.substr(0, mark) << '\n';
     }
     loaded = LoadPlaybackPreferences();
     assert(loaded.deblocking && loaded.low_delay && loaded.text_size == 100 && loaded.mouse_sensitivity == 100);
