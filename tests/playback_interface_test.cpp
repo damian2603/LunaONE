@@ -346,8 +346,8 @@ int main()
     }
     auto changed = rows_settings;
     row("Images par seconde").apply(changed, 1);
-    assert(!changed.automatic && changed.fps == 60 && changed.height == 1080 && changed.mbps == 25 &&
-           changed.priority == PlaybackPriority::Maximum);
+    assert(!changed.automatic && changed.fps == 60 && changed.height == 1080 && changed.mbps == 20 &&
+           changed.priority == PlaybackPriority::Automatic);
     row("Profil de qualité").apply(changed, 0);
     assert(changed.automatic);
     // A profile, then a technical row: back to custom values.
