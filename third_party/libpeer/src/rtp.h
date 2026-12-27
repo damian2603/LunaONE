@@ -74,7 +74,7 @@ typedef void (*RtpOnVideoPacket)(const PeerVideoPacket* packet, void* user_data)
 #define RTP_REORDER_WINDOW 512
 #define RTP_REORDER_MAX_HOLD_PACKETS 64
 #define RTP_REORDER_BURST_MAX_HOLD_PACKETS 480
-#define RTP_REORDER_PACKET_CAPACITY (CONFIG_MTU + 256)
+#define RTP_REORDER_PACKET_CAPACITY (CONFIG_RECEIVE_BUFFER_SIZE)
 
 struct RtpDecoder {
   RtpPayloadType type;

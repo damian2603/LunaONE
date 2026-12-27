@@ -55,19 +55,17 @@ constexpr std::uint16_t kClientChannel = 3;
 
 // H.264 High is offered first on macOS by default; the quality profile
 // chooses it on the other players.
-constexpr bool kDynamicDownsampling = false;
 #if defined(__APPLE__) && TARGET_OS_OSX
 constexpr bool kOfferHighProfile = true;
-// Arrival feedback for the server's bandwidth estimator, as Chrome sends it.
-constexpr bool kTransportCc = true;
 #else
 constexpr bool kOfferHighProfile = false;
-// Off elsewhere: on the Google TV over Wi-Fi (2026-11-22) it brought no
-// higher bitrate, and thousands of retransmission requests, losses and a
-// picture delay growing past half a second within two minutes, where the
-// same games without it had none.
-constexpr bool kTransportCc = false;
 #endif
+// Dynamic downsampling and transport-cc feedback are settings
+// (PlaybackPreferences): downsampling on by default, transport-cc on by
+// default only on macOS. On the Google TV over Wi-Fi (2026-11-22) it
+// brought no higher bitrate, and thousands of retransmission requests,
+// losses and a picture delay growing past half a second within two
+// minutes, where the same games without it had none.
 
 // profile-level-id the answer gives for its H.264 payload, for the journal.
 std::string AnsweredH264Profile(const std::string& answer)
@@ -151,7 +149,7 @@ struct LunaStreamSession::Connection
         config.datachannel = DATA_CHANNEL_BINARY;
         config.ice_servers[0].urls = "stun:stun.l.google.com:19302";
         config.user_data = this;
-        config.transport_cc = kTransportCc ? 1 : 0;
+        config.transport_cc = session.preferences_.transport_cc ? 1 : 0;
         config.onvideopacket = Video;
         config.onaudiopacket = Audio;
         peer = peer_connection_create(&config);
@@ -366,7 +364,6 @@ LunaStreamSession::LunaStreamSession(const luna::LunaClient& client, luna::Game 
     const auto saved = LoadPlaybackPreferences();
     preferences_ = ResolvedPlaybackPreferences(saved);
     display_ = PlaybackDisplay(saved);
-    display_.dynamic_downsampling = kDynamicDownsampling;
     keyboard_as_controller_ = KeyboardAsController(preferences_.keyboard_mode, game_.input_types);
     game_keyboard_.SetLook({preferences_.keyboard_size, preferences_.keyboard_opacity, preferences_.keyboard_x,
                             preferences_.keyboard_y});
@@ -934,10 +931,10 @@ void LunaStreamSession::Stream(Connection& connection)
     offered_fallback_ = h264 != H264Profile::ConstrainedBaseline;
     const auto offered = h264 == H264Profile::High ? luna::OfferedProfile::High :
                          h264 == H264Profile::Main ? luna::OfferedProfile::Main : luna::OfferedProfile::ConstrainedBaseline;
-    const auto offer = luna::BuildLunaOffer(local, display_.height, display_.fps, offered, kTransportCc, ultra);
+    const auto offer = luna::BuildLunaOffer(local, display_.height, display_.fps, offered, preferences_.transport_cc, ultra);
     LogRuntimeEvent("luna", "quality_profile", "profile=" + std::to_string(static_cast<int>(preferences_.profile)) +
                                                " h264=" + (h264 == H264Profile::High ? "high" : h264 == H264Profile::Main ? "main" : "baseline") +
-                                               " transport_cc=" + (kTransportCc ? "1" : "0"));
+                                               " transport_cc=" + (preferences_.transport_cc ? "1" : "0"));
     // Maximum quality asks for the best encoder profile Luna offers; with the
     // standard one the encoder stays near 6 Mbit/s in fast scenes.
     const bool best = preferences_.priority == PlaybackPriority::Maximum;

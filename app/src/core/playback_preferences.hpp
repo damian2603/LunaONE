@@ -4,6 +4,10 @@
 #include "input/luna_client_messages.hpp"
 #include "input/touch_gamepad.hpp"
 
+#if defined(__APPLE__)
+#include <TargetConditionals.h>
+#endif
+
 #include <array>
 #include <functional>
 #include <string>
@@ -12,7 +16,7 @@
 namespace lunanx
 {
 inline constexpr std::array PlaybackHeights{720, 1080, 1440, 2160};
-inline constexpr std::array PlaybackBitrates{5, 10, 15, 20, 25};
+inline constexpr std::array PlaybackBitrates{2, 3, 4, 5, 10, 15, 20, 25};
 inline constexpr std::array PlaybackFrameRates{30, 60};
 // Opacity of the on-screen controller, in percent.
 inline constexpr auto TouchOpacities = input::kTouchOpacities;
@@ -153,6 +157,22 @@ struct PlaybackPreferences
     // best quality, full-rate Opus and 60 ms of audio. Meant for a wired
     // connection: over Wi-Fi the picture lags.
     QualityProfile profile = QualityProfile::None;
+    // The server may drop the encoded resolution in demanding scenes
+    // instead of breaking the picture into blocks, as the Luna web client
+    // announces. On by default; the players accept resolution changes
+    // within the stream.
+    bool dynamic_downsampling = true;
+    // Transport-wide congestion control feedback (transport-cc), as Chrome
+    // sends it: arrival reports every 50 ms for the server's bandwidth
+    // estimator instead of the slower RTCP reports. On by default only on
+    // macOS, where it was measured; elsewhere it is a setting to try on a
+    // wired connection, after a Google TV on Wi-Fi flooded itself with
+    // retransmission requests with it on.
+#if defined(__APPLE__) && TARGET_OS_OSX
+    bool transport_cc = true;
+#else
+    bool transport_cc = false;
+#endif
 };
 
 // The screen the player shows the stream on, in physical pixels. A player

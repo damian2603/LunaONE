@@ -6,6 +6,10 @@
 
 #define SCTP_MTU (1200)
 #define CONFIG_MTU (1300)
+// Receive buffers are larger than the send MTU: a datagram bigger than the
+// buffer is dropped by recvfrom (WSAEMSGSIZE on Windows) without a trace,
+// so anything the server sends up to a full Ethernet frame must fit.
+#define CONFIG_RECEIVE_BUFFER_SIZE (2048)
 
 #ifndef CONFIG_USE_LWIP
 #define CONFIG_USE_LWIP 0

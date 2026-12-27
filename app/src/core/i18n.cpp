@@ -25,6 +25,10 @@ struct Translation
 };
 
 const Translation kTranslations[] = {
+    {"Réduction dynamique de la résolution", {"Dynamic resolution reduction", "", "", "", "", "", "", "Dynamiczne obniżanie rozdzielczości", "", ""}},
+    {"Le serveur peut baisser la résolution dans les scènes exigeantes au lieu de casser l’image en blocs, comme le client web de Luna.", {"The server may lower the resolution in demanding scenes instead of breaking the picture into blocks, as the Luna web client does.", "", "", "", "", "", "", "Serwer może obniżyć rozdzielczość w wymagających scenach zamiast rozbijać obraz na bloki, tak jak klient webowy Luny.", "", ""}},
+    {"Retour de transport (TWCC)", {"Transport feedback (TWCC)", "", "", "", "", "", "", "Raporty transportu (TWCC)", "", ""}},
+    {"Rapports d’arrivée toutes les 50 ms pour l’estimation de bande passante du serveur. À essayer en connexion filaire ; sur Wi-Fi faible, il peut nuire.", {"Arrival reports every 50 ms for the server's bandwidth estimate. Try it on a wired connection; on weak Wi-Fi it can hurt.", "", "", "", "", "", "", "Raporty co 50 ms dla estymatora pasma serwera. Wypróbuj na kablu; na słabym Wi-Fi może szkodzić.", "", ""}},
     {"Clavier en jeu", {"Keyboard in game", "Tastatur im Spiel", "Teclado en el juego", "Tastiera in gioco", "Teclado no jogo", "Клавиатура в игре", "游戏中的键盘", "Klawiatura w grze", "Toetsenbord in het spel", "Tangentbord i spelet"}},
     {"Comme une manette", {"As a controller", "Wie ein Controller", "Como un mando", "Come un controller", "Como um comando", "Как геймпад", "作为手柄", "Jak kontroler", "Als controller", "Som en handkontroll"}},
     {"Clavier et souris", {"Keyboard and mouse", "Tastatur und Maus", "Teclado y ratón", "Tastiera e mouse", "Teclado e rato", "Клавиатура и мышь", "键盘和鼠标", "Klawiatura i mysz", "Toetsenbord en muis", "Tangentbord och mus"}},
