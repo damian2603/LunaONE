@@ -261,10 +261,13 @@ int main()
         std::getline(in, first);
         std::getline(in, second);
         in.close();
-        const auto suffix = std::string(" 0");
-        assert(second.ends_with(" 60 40 0 35 0 0 0" + suffix));
+        // Up to the Select combinations; the face-buttons switch and the
+        // downsampling/transport-cc switches follow them.
+        const auto kept = std::string(" 60 40 0 35 0 0 0");
+        const auto mark = second.rfind(kept);
+        assert(mark != std::string::npos);
         std::ofstream out(directory / "playback_preferences.txt");
-        out << first << '\n' << second.substr(0, second.size() - suffix.size()) << '\n';
+        out << first << '\n' << second.substr(0, mark + kept.size()) << '\n';
     }
     assert(LoadPlaybackPreferences().keyboard_y == 35 && !LoadPlaybackPreferences().face_buttons_stick);
     // A file from V1.7 (nothing after the keyboard's place): the Select

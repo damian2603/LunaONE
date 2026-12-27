@@ -267,8 +267,10 @@ void sctp_parse_data_channel_open(Sctp* sctp, uint16_t sid, char* data, size_t l
 
     char* label = (char*)(data + 12);
 
-    // copy and null-terminate
-    char label_str[label_length + 1];
+    // copy and null-terminate (no VLA: MSVC does not support them)
+    char* label_str = malloc((size_t)label_length + 1);
+    if (!label_str)
+      return;
     memcpy(label_str, label, label_length);
     label_str[label_length] = '\0';
 
@@ -278,6 +280,7 @@ void sctp_parse_data_channel_open(Sctp* sctp, uint16_t sid, char* data, size_t l
     // Add stream mapping
     sctp_add_stream_mapping(sctp, label_str, sid);
     sctp_diag_log("dcep_open sid=%u label=%s", sid, label_str);
+    free(label_str);
     char ack = DATA_CHANNEL_ACK;
     sctp_outgoing_data(sctp, &ack, 1, DATA_CHANNEL_PPID_CONTROL, sid);
   }
