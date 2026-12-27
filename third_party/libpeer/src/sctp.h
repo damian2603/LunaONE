@@ -27,7 +27,7 @@ typedef enum DataChannelPpid {
 typedef struct SctpChunkParam {
   uint16_t type;
   uint16_t length;
-  uint8_t value[0];
+  uint8_t value[];
 
 } SctpChunkParam;
 
@@ -86,7 +86,7 @@ typedef struct SctpHeader {
 
 typedef struct SctpPacket {
   SctpHeader header;
-  uint8_t chunks[0];
+  uint8_t chunks[];
 
 } SctpPacket;
 
@@ -96,7 +96,7 @@ typedef struct SctpSackChunk {
   uint32_t a_rwnd;
   uint16_t number_of_gap_ack_blocks;
   uint16_t number_of_dup_tsns;
-  uint8_t blocks[0];
+  uint8_t blocks[];
 
 } SctpSackChunk;
 
@@ -108,7 +108,7 @@ typedef struct SctpDataChunk {
   uint16_t sid;
   uint16_t sqn;
   uint32_t ppid;
-  uint8_t data[0];
+  uint8_t data[];
 
 } SctpDataChunk;
 
@@ -119,13 +119,13 @@ typedef struct SctpInitChunk {
   uint16_t number_of_outbound_streams;
   uint16_t number_of_inbound_streams;
   uint32_t initial_tsn;
-  SctpChunkParam param[0];
+  SctpChunkParam param[];
 
 } SctpInitChunk;
 
 typedef struct SctpCookieEchoChunk {
   SctpChunkCommon common;
-  uint8_t cookie[0];
+  uint8_t cookie[];
 } SctpCookieEchoChunk;
 
 #endif
