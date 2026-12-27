@@ -102,7 +102,7 @@ jobs:
       - name: Configure (preset windows)
         # __USE_MINGW_ANSI_STDIO: libsrtp prints %zu; without it MinGW's
         # format checking rejects the call and its -Werror stops the build.
-        run: cmake --preset windows -DCMAKE_C_FLAGS=-D__USE_MINGW_ANSI_STDIO=1
+        run: cmake --preset windows -DCMAKE_C_FLAGS="-D__USE_MINGW_ANSI_STDIO=1 -Wno-error=format-extra-args"
 
       - name: Build
         run: cmake --build --preset windows --parallel

@@ -430,7 +430,7 @@ void sctp_incoming_data(Sctp* sctp, char* buf, size_t len) {
         init_ack->number_of_inbound_streams = 0xffff;
         init_ack->initial_tsn = htonl(sctp->tsn);
 
-        SctpChunkParam* param = init_ack->param;
+        SctpChunkParam* param = (SctpChunkParam*)init_ack->param;
 
         param->type = htons(SCTP_PARAM_STATE_COOKIE);
         param->length = htons(8);

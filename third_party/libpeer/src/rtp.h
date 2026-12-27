@@ -46,7 +46,9 @@ typedef struct RtpHeader {
   uint16_t seq_number;
   uint32_t timestamp;
   uint32_t ssrc;
-  uint32_t csrc[];
+  // No csrc[] flexible member: it was never accessed (the parser walks
+  // the CSRC list by offset), and embedding a struct with a flexible
+  // member in RtpPacket is illegal for MSVC (C2229).
 
 } RtpHeader;
 
