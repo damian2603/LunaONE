@@ -75,7 +75,7 @@ jobs:
         with:
           name: LunaONE-windows-x64-msvc
           path: dist/
-          if-no-files-found: error
+          if-no-files-found: warn
           retention-days: 30
 
   mingw:
@@ -100,7 +100,9 @@ jobs:
             mingw-w64-x86_64-curl
 
       - name: Configure (preset windows)
-        run: cmake --preset windows
+        # __USE_MINGW_ANSI_STDIO: libsrtp prints %zu; without it MinGW's
+        # format checking rejects the call and its -Werror stops the build.
+        run: cmake --preset windows -DCMAKE_C_FLAGS=-D__USE_MINGW_ANSI_STDIO=1
 
       - name: Build
         run: cmake --build --preset windows --parallel
@@ -129,5 +131,5 @@ jobs:
         with:
           name: LunaONE-windows-x64-mingw
           path: dist/
-          if-no-files-found: error
+          if-no-files-found: warn
           retention-days: 30

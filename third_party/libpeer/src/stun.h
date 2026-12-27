@@ -79,7 +79,7 @@ struct StunHeader {
 struct StunAttribute {
   uint16_t type;
   uint16_t length;
-  char value[0];
+  char value[];
 };
 
 struct StunMessage {
