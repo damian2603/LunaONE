@@ -59,8 +59,8 @@ struct PeerConnection {
   void (*on_connected)(void* userdata);
   void (*on_receiver_packet_loss)(float fraction_loss, uint32_t total_loss, void* user_data);
 
-  uint8_t temp_buf[CONFIG_MTU];
-  uint8_t agent_buf[CONFIG_MTU];
+  uint8_t temp_buf[CONFIG_RECEIVE_BUFFER_SIZE];
+  uint8_t agent_buf[CONFIG_RECEIVE_BUFFER_SIZE];
   int agent_ret;
   int b_local_description_created;
   int remote_ice_lite;
@@ -776,7 +776,7 @@ static int peer_connection_loop_internal(PeerConnection* pc,
           RtpPacket* rtp = (RtpPacket*)pc->agent_buf;
           const uint32_t regular_gap_hold_ms =
               rtp_recovery_gap_hold_ms(pc->agent.rtt_current_ms,
-                                       pc->agent.rtt_jitter_q4 / 4u);
+                                       rtp_recovery_jitter_ms(pc->agent.rtt_jitter_q4));
           const uint32_t startup_gap_hold_ms =
               rtp_recovery_startup_gap_hold_ms(
                   regular_gap_hold_ms,
@@ -787,7 +787,7 @@ static int peer_connection_loop_internal(PeerConnection* pc,
               &pc->vrtp_decoder,
               rtp_recovery_burst_gap_hold_ms(
                   startup_gap_hold_ms, pc->agent.rtt_current_ms,
-                  pc->agent.rtt_jitter_q4 / 4u));
+                  rtp_recovery_jitter_ms(pc->agent.rtt_jitter_q4)));
           const int is_audio_payload = rtp->header.type == PT_PCMU ||
                                        rtp->header.type == PT_PCMA ||
                                        rtp->header.type == PT_OPUS ||
@@ -1200,8 +1200,12 @@ static void peer_connection_maybe_send_video_nack(PeerConnection* pc) {
     return;
 
   // Retrying a packet before an earlier request can make a round trip
-  // consumes bandwidth without making the gap recover sooner.
-  const uint32_t retry_ms = rtp_recovery_clamp_u32(pc->agent.rtt_current_ms + 6u, 18u, 55u);
+  // consumes bandwidth without making the gap recover sooner. The smoothed
+  // RTT, not the last sample: on a lossy link the last sample is the spike.
+  const uint32_t smoothed_rtt_ms = pc->agent.smoothed_binding_rtt_ms != 0
+                                       ? pc->agent.smoothed_binding_rtt_ms
+                                       : pc->agent.rtt_current_ms;
+  const uint32_t retry_ms = rtp_recovery_nack_retry_ms(smoothed_rtt_ms);
   uint16_t due[RTP_RECOVERY_MAX_NACK_PACKETS];
   unsigned count = 0;
   for (unsigned i = 0; i < missing_count; ++i) {

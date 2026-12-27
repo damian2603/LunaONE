@@ -1,0 +1,133 @@
+name: Windows build
+
+# LunaONE Windows x64 build (fork of kazar-root/LunaONE).
+# Two independent jobs so one toolchain failing does not block the other:
+#  - msvc:  MSVC + Ninja + static libcurl from vcpkg -> single LunaONE.exe
+#           (static CRT, no VC++ redistributable, no DLLs to ship)
+#  - mingw: MSYS2 MinGW64 gcc + Ninja + MSYS2 libcurl -> LunaONE.exe + DLLs
+#           (closest to upstream author's own cross-build toolchain)
+# Upstream requirements (docs/DESKTOP.md): CMake >= 3.25, Ninja, C++20,
+# libcurl for the target architecture. Everything else is vendored
+# (third_party/: SDL2, jansson, mbedtls, libsrtp, opus, libpeer).
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["**"]
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  msvc:
+    name: Windows x64 (MSVC, static)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: MSVC developer environment (x64)
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Install static libcurl (vcpkg, preinstalled on the runner)
+        shell: pwsh
+        run: |
+          & "$env:VCPKG_INSTALLATION_ROOT\vcpkg.exe" install curl:x64-windows-static
+
+      - name: Configure (preset windows + vcpkg toolchain, static CRT)
+        shell: pwsh
+        run: >
+          cmake --preset windows
+          -DCMAKE_TOOLCHAIN_FILE="$env:VCPKG_INSTALLATION_ROOT/scripts/buildsystems/vcpkg.cmake"
+          -DVCPKG_TARGET_TRIPLET=x64-windows-static
+          -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded
+
+      - name: Build
+        run: cmake --build --preset windows --parallel
+
+      - name: Test
+        # Do not block the artifact on a test failure; check the log.
+        continue-on-error: true
+        run: ctest --preset windows
+
+      - name: Stage artifact
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item build/windows/LunaONE.exe dist/
+          Copy-Item build/windows/LunaONE.png dist/
+          Copy-Item build/windows/LunaONE-cli.exe dist/ -ErrorAction SilentlyContinue
+          Copy-Item build/windows/LunaONE-CLI.cmd dist/ -ErrorAction SilentlyContinue
+          Copy-Item LICENSE, NOTICE, THIRD_PARTY_NOTICES.md dist/
+
+      - name: Upload LunaONE (MSVC)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: LunaONE-windows-x64-msvc
+          path: dist/
+          if-no-files-found: error
+          retention-days: 30
+
+  mingw:
+    name: Windows x64 (MinGW64 / MSYS2)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: MSYS2 MinGW64 toolchain + libcurl
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          update: true
+          install: >-
+            mingw-w64-x86_64-gcc
+            mingw-w64-x86_64-cmake
+            mingw-w64-x86_64-ninja
+            mingw-w64-x86_64-curl
+
+      - name: Configure (preset windows)
+        run: cmake --preset windows
+
+      - name: Build
+        run: cmake --build --preset windows --parallel
+
+      - name: Test
+        continue-on-error: true
+        run: ctest --preset windows
+
+      - name: Stage artifact (exe + MinGW runtime/curl DLLs)
+        run: |
+          mkdir -p dist
+          cp build/windows/LunaONE.exe build/windows/LunaONE.png dist/
+          cp build/windows/LunaONE-cli.exe build/windows/LunaONE-CLI.cmd dist/ 2>/dev/null || true
+          cp LICENSE NOTICE THIRD_PARTY_NOTICES.md dist/
+          for exe in dist/LunaONE.exe dist/LunaONE-cli.exe; do
+            [ -f "$exe" ] || continue
+            ldd "$exe" | awk '/\/mingw64\// {print $3}' | sort -u | while read -r dll; do
+              cp -n "$dll" dist/ || true
+            done
+          done
+          ls -la dist/
+
+      - name: Upload LunaONE (MinGW)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: LunaONE-windows-x64-mingw
+          path: dist/
+          if-no-files-found: error
+          retention-days: 30

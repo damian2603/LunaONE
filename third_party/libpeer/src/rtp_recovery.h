@@ -9,8 +9,8 @@
 #define RTP_RECOVERY_MIN_GAP_HOLD_MS 40u
 #define RTP_RECOVERY_MAX_GAP_HOLD_MS 150u
 #define RTP_RECOVERY_GAP_HOLD_BONUS_MS 12u
-#define RTP_RECOVERY_MIN_NACK_RETRY_MS 10u
-#define RTP_RECOVERY_MAX_NACK_RETRY_MS 25u
+#define RTP_RECOVERY_MIN_NACK_RETRY_MS 25u
+#define RTP_RECOVERY_MAX_NACK_RETRY_MS 250u
 #define RTP_RECOVERY_MAX_NACK_RETRIES 3u
 #define RTP_RECOVERY_MAX_BURST_NACK_RETRIES 4u
 #define RTP_RECOVERY_BURST_GAP_DISTANCE 64u
@@ -61,12 +61,22 @@ static inline uint32_t rtp_recovery_burst_gap_hold_ms(
   return burst_hold_ms > regular_hold_ms ? burst_hold_ms : regular_hold_ms;
 }
 
-static inline uint32_t rtp_recovery_nack_retry_ms(uint32_t rtt_ms) {
-  if (rtt_ms == 0)
-    return 16u;
+// The agent keeps its RTT jitter in Q4 fixed point (milliseconds x 16);
+// every consumer must scale it back the same way agent.c reports it.
+static inline uint32_t rtp_recovery_jitter_ms(uint32_t jitter_q4) {
+  return (jitter_q4 + 8u) >> 4;
+}
+
+// A retry sent before the first request can make a round trip only adds
+// traffic to a link that is already losing packets. Wait a smoothed RTT
+// (plus a small margin for the sender to react), bounded so a fast link
+// still retries quickly and a slow one does not give up on the gap.
+static inline uint32_t rtp_recovery_nack_retry_ms(uint32_t smoothed_rtt_ms) {
+  if (smoothed_rtt_ms == 0)
+    return 40u;
 
   return rtp_recovery_clamp_u32(
-      rtt_ms / 3u,
+      smoothed_rtt_ms + 10u,
       RTP_RECOVERY_MIN_NACK_RETRY_MS,
       RTP_RECOVERY_MAX_NACK_RETRY_MS);
 }

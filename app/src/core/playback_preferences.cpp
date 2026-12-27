@@ -178,13 +178,15 @@ PlaybackPreferences WithinVideoEngine(PlaybackPreferences settings, DecoderCapab
 PlaybackPreferences AutomaticVideo(PlaybackPreferences settings, DeviceDisplay display)
 {
     // 1080p at 30 FPS everywhere (720p on screens under 1000 lines, such as
-    // KNULLI), a 25 Mbit/s ceiling and the Maximum mode, whose floor stays
-    // low. 30 FPS halves the decoding work and keeps the stream steadier on
-    // Wi-Fi; 60 FPS stays one row away in the settings.
+    // KNULLI), a 20 Mbit/s ceiling and the Automatic mode, which starts at
+    // 60 % of it and climbs. Starting at the full 25 Mbit/s (the former
+    // Maximum start) burst a weak link with losses before any estimator
+    // could react. 30 FPS halves the decoding work and keeps the stream
+    // steadier on Wi-Fi; 60 FPS stays one row away in the settings.
     settings.height = display.height > 0 && display.height < 1000 ? 720 : 1080;
     settings.fps = 30;
-    settings.mbps = 25;
-    settings.priority = PlaybackPriority::Maximum;
+    settings.mbps = 20;
+    settings.priority = PlaybackPriority::Automatic;
     return settings;
 }
 
@@ -370,6 +372,12 @@ PlaybackPreferences LoadPlaybackPreferences()
                             int engine = 0;
                             if (file >> engine && Contains(VideoEngines, static_cast<VideoEngine>(engine)))
                                 extended.video_engine = static_cast<VideoEngine>(engine);
+                            // Then the dynamic downsampling and the
+                            // transport-cc feedback (defaults when absent).
+                            bool downsampling = extended.dynamic_downsampling;
+                            if (file >> downsampling) extended.dynamic_downsampling = downsampling;
+                            bool transport_cc = extended.transport_cc;
+                            if (file >> transport_cc) extended.transport_cc = transport_cc;
                         }
                         else
                         {
@@ -411,7 +419,8 @@ bool SavePlaybackPreferences(const PlaybackPreferences& settings)
              << settings.keyboard_opacity << ' ' << settings.keyboard_x << ' ' << settings.keyboard_y << ' '
              << settings.select_stick_clicks << ' ' << settings.select_dpad << ' ' << settings.select_face_stick << ' '
              << settings.face_buttons_stick << ' ' << settings.ui_gpu << ' ' << settings.artwork_cache_mb << ' '
-             << static_cast<int>(settings.video_engine) << '\n';
+             << static_cast<int>(settings.video_engine) << ' ' << settings.dynamic_downsampling << ' '
+             << settings.transport_cc << '\n';
         if (!WriteFileAtomically(Path(), file.str())) return false;
     }
     g_revision.fetch_add(1);
@@ -446,10 +455,15 @@ input::DisplayRequest PlaybackDisplay(const PlaybackPreferences& requested)
     // keep the low floor.
     const bool custom_maximum = chosen.profile == QualityProfile::None && !chosen.automatic &&
                                 priority == PlaybackPriority::Maximum;
+    // The floor is permission for the server to go low when the link does,
+    // not a target: 1.5 Mbit/s at most outside the raised-floor modes, and
+    // half the ceiling for the lowest ceilings, so a 2 Mbit/s setting can
+    // really fall to 1 Mbit/s instead of holding 2.5 Mbit/s it cannot carry.
     const std::uint32_t floor = settings.profile == QualityProfile::Ultra ? 15'000'000u
                               : custom_maximum ? std::min(15'000'000u, bitrate / 10 * 6)
-                                               : std::min(4'000'000u, bitrate / 2);
-    return {settings.height * 16 / 9, settings.height, settings.fps, floor, bitrate, start};
+                                               : std::min(1'500'000u, bitrate / 2);
+    return {settings.height * 16 / 9, settings.height, settings.fps, floor, bitrate, start,
+            settings.dynamic_downsampling};
 }
 
 unsigned PlaybackPreferencesRevision() { return g_revision.load(); }
@@ -675,6 +689,13 @@ std::vector<PlaybackChoice> PlaybackChoices(const PlaybackPreferences& settings,
         std::vector<std::string>(Regions.begin(), Regions.end()), std::vector<std::string>(Regions.begin(), Regions.end()));
     numbers("Tampon audio", &PlaybackPreferences::buffer_ms, Buffers, " ms");
     toggle("Infos techniques en jeu", &PlaybackPreferences::diagnostics, "Désactivé", "Activé");
+    toggle("Réduction dynamique de la résolution", &PlaybackPreferences::dynamic_downsampling, "Désactivée",
+           "Activée");
+    choices.back().note = Tr("Le serveur peut baisser la résolution dans les scènes exigeantes au lieu de "
+                             "casser l’image en blocs, comme le client web de Luna.");
+    toggle("Retour de transport (TWCC)", &PlaybackPreferences::transport_cc, "Désactivé", "Activé");
+    choices.back().note = Tr("Rapports d’arrivée toutes les 50 ms pour l’estimation de bande passante du "
+                             "serveur. À essayer en connexion filaire ; sur Wi-Fi faible, il peut nuire.");
     // The interface, under its own heading: its drawing (the GPU where the
     // player has one, 60 fps on the RK3566, otherwise the software
     // rasteriser) and how much memory its decoded artwork may hold (the

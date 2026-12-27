@@ -58,6 +58,21 @@ int main()
     const RtpNackAttempt exhausted{100, 7, 3};
     assert(!rtp_recovery_nack_due(&exhausted, 7, 200, 25));
 
+    // The agent's jitter is Q4 (ms x 16): 160 means 10 ms, not 40.
+    assert(rtp_recovery_jitter_ms(0) == 0);
+    assert(rtp_recovery_jitter_ms(160) == 10);
+    assert(rtp_recovery_jitter_ms(168) == 11);
+    // A NACK retry waits about a smoothed RTT, bounded to 25..250 ms, so a
+    // 100-270 ms link does not spend all its retries before one can return.
+    assert(rtp_recovery_nack_retry_ms(0) == 40);
+    assert(rtp_recovery_nack_retry_ms(10) == 25);
+    assert(rtp_recovery_nack_retry_ms(40) == 50);
+    assert(rtp_recovery_nack_retry_ms(120) == 130);
+    assert(rtp_recovery_nack_retry_ms(270) == 250);
+    // Receive buffers hold a full Ethernet frame, not just the send MTU.
+    static_assert(CONFIG_RECEIVE_BUFFER_SIZE >= 1500);
+    static_assert(RTP_REORDER_PACKET_CAPACITY == CONFIG_RECEIVE_BUFFER_SIZE);
+
     // A loss wider than one 17-packet NACK block, across the sequence wrap,
     // goes out as several (PID, BLP) blocks of a single RTCP packet.
     const std::array<std::uint16_t, 6> lost {65534, 65535, 3, 16, 17, 40};

@@ -67,12 +67,14 @@ int main()
         const char* const sticks[] = {"Croix directionnelle pour joystick gauche", "A/B/X/Y pour joystick droit",
                                       "Select + A/B/X/Y pour joystick droit", "Select + L1/R1 pour L3/R3",
                                       "Select + croix directionnelle"};
-        assert(std::ranges::count_if(plain, [](const auto& row) { return !row.note.empty(); }) == 12);
+        assert(std::ranges::count_if(plain, [](const auto& row) { return !row.note.empty(); }) == 14);
         for (const auto& row : plain)
             assert(row.note.empty() || row.title == Tr("Clavier en jeu") || row.title == Tr("Mode de débit") ||
                    row.title == Tr("Sensibilité des joysticks") || row.title == Tr("Sensibilité de la souris") ||
                    row.title == Tr("Clavier virtuel") || row.title == Tr("Taille du clavier virtuel") ||
                    row.title == Tr("Opacité du clavier virtuel") ||
+                   row.title == Tr("Réduction dynamique de la résolution") ||
+                   row.title == Tr("Retour de transport (TWCC)") ||
                    std::ranges::any_of(sticks, [&](const char* title) { return row.title == Tr(title); }));
         // « Manette sans joysticks »: five rows in this order, right after
         // the buttons and sticks, each saying what it does, all off at first.
@@ -130,12 +132,16 @@ int main()
     assert(PlaybackDisplay({720, 10, PlaybackPriority::Maximum, 60}).min_bitrate == 6'000'000);
     // A raised floor made the sender queue pictures over Wi-Fi: the other
     // modes keep it low.
-    assert(PlaybackDisplay({1080, 20, PlaybackPriority::Automatic, 60}).min_bitrate == 4'000'000);
-    assert(PlaybackDisplay({1080, 25, PlaybackPriority::Stable, 60}).min_bitrate == 4'000'000);
+    assert(PlaybackDisplay({1080, 20, PlaybackPriority::Automatic, 60}).min_bitrate == 1'500'000);
+    assert(PlaybackDisplay({1080, 25, PlaybackPriority::Stable, 60}).min_bitrate == 1'500'000);
+    // The lowest ceilings can really fall: half of 2 Mbit/s, not 2.5.
+    assert(PlaybackDisplay({720, 2, PlaybackPriority::Stable, 30}).min_bitrate == 1'000'000);
+    assert(ValidPlaybackPreferences({720, 2}) && ValidPlaybackPreferences({720, 3}) &&
+           ValidPlaybackPreferences({720, 4}));
     {
         PlaybackPreferences high;
         high.profile = QualityProfile::High;
-        assert(PlaybackDisplay(high).min_bitrate == 4'000'000);
+        assert(PlaybackDisplay(high).min_bitrate == 1'500'000);
         high.profile = QualityProfile::Ultra;
         assert(PlaybackDisplay(high).min_bitrate == 15'000'000);
     }
@@ -146,16 +152,24 @@ int main()
     assert(!KeyboardAsController(KeyboardMode::Automatic, {"CONTROLLER", "MOUSE_AND_KEYBOARD"}));
     assert(KeyboardAsController(KeyboardMode::Controller, {"MOUSE_AND_KEYBOARD"}));
     assert(!KeyboardAsController(KeyboardMode::KeyboardMouse, {"CONTROLLER"}));
+    // Dynamic downsampling is announced by default, as the web client does;
+    // the setting turns it off.
     const auto encoded = input::EncodeDisplayRequest(PlaybackDisplay({1080, 20}));
     const std::string message(encoded.begin(), encoded.end());
-    assert(message.find("dynamic-downsampling") == std::string::npos);
+    assert(message.find("dynamic-downsampling") != std::string::npos);
+    PlaybackPreferences no_downsampling;
+    no_downsampling.dynamic_downsampling = false;
+    const auto plain_message = input::EncodeDisplayRequest(PlaybackDisplay(no_downsampling));
+    assert(std::string(plain_message.begin(), plain_message.end()).find("dynamic-downsampling") ==
+           std::string::npos);
     auto downsampling = PlaybackDisplay({1080, 20});
     downsampling.dynamic_downsampling = true;
     const auto announced = input::EncodeDisplayRequest(downsampling);
     const std::string with_profile(announced.begin(), announced.end());
     // Field 5 (wire type 2) carries the profile name, as LunaNX sends it.
     assert(with_profile.find(std::string("\x2a\x14") + "dynamic-downsampling") != std::string::npos);
-    assert(with_profile.size() == message.size() + 22);
+    assert(with_profile.size() == message.size());
+    assert(with_profile.size() == plain_message.size() + 22);
     // Controller options: each swap is separate, the left stick Y axis flips.
     input::GamepadState face{static_cast<std::uint16_t>(input::kA | input::kX | input::kStart)};
     face.left_y = 1200;
@@ -213,10 +227,11 @@ int main()
     automatic_mode.height = 720;
     automatic_mode.mbps = 5;
     const auto unknown = PlaybackDisplay(automatic_mode);
-    assert(unknown.height == 1080 && unknown.fps == 30 && unknown.max_bitrate == 25'000'000 &&
-           unknown.start_bitrate == unknown.max_bitrate);
-    // The automatic mode uses « Qualité maximale » but keeps the low floor.
-    assert(unknown.min_bitrate == 4'000'000);
+    // The automatic mode starts at 60 % of a 20 Mbit/s ceiling, not at the
+    // full 25 Mbit/s, so a weak link is not burst before it can react.
+    assert(unknown.height == 1080 && unknown.fps == 30 && unknown.max_bitrate == 20'000'000 &&
+           unknown.start_bitrate == 12'000'000);
+    assert(unknown.min_bitrate == 1'500'000);
     // 1080p at 30 FPS by default, even on a 120 Hz screen; 720p at 30 FPS on
     // a small one.
     SetDeviceDisplay({1964, 120});
