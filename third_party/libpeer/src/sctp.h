@@ -119,7 +119,10 @@ typedef struct SctpInitChunk {
   uint16_t number_of_outbound_streams;
   uint16_t number_of_inbound_streams;
   uint32_t initial_tsn;
-  SctpChunkParam param[];
+  // Byte view of the parameter list; cast to SctpChunkParam* to walk it.
+  // An array of SctpChunkParam (itself ending in a flexible member) is
+  // illegal for MSVC (C2233).
+  uint8_t param[];
 
 } SctpInitChunk;
 
