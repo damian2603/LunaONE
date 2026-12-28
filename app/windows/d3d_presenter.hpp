@@ -133,6 +133,7 @@ class D3dPresenter
         window_ = nullptr;
         width_ = height_ = 0;
         last_frame_id_ = 0;
+        first_frame_logged_ = false;
     }
 
     // Returns false if the GPU device was lost or failed so the caller can fall back cleanly.
@@ -188,8 +189,8 @@ class D3dPresenter
         context_->IASetInputLayout(nullptr);
         context_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         context_->VSSetShader(vs_.Get(), nullptr, 0);
+        context_->VSSetConstantBuffers(0, 1, cb_.GetAddressOf());
         context_->PSSetSamplers(0, 1, sampler_.GetAddressOf());
-        context_->PSSetConstantBuffers(0, 1, cb_.GetAddressOf());
 
         ID3D11ShaderResourceView* srvs[3] = {nullptr, nullptr, nullptr};
         UINT srv_count = 1;
@@ -236,6 +237,16 @@ class D3dPresenter
         {
             LogHr("dxgi_present_failed", present_hr);
             return false;
+        }
+        if (!first_frame_logged_)
+        {
+            first_frame_logged_ = true;
+            lunanx::LogRuntimeEvent("windows", "d3d11_first_frame",
+                "fmt=" + std::to_string(static_cast<int>(frame.format)) +
+                " shown=" + std::to_string(frame.width) + "x" + std::to_string(frame.height) +
+                " surface=" + std::to_string(frame.surface_width) + "x" + std::to_string(frame.surface_height) +
+                " stride=" + std::to_string(frame.stride) +
+                " target=" + std::to_string(target_w) + "x" + std::to_string(target_h));
         }
         return true;
     }
@@ -555,6 +566,7 @@ float4 PSBgra(VSOut i) : SV_Target {
     UINT tex_w_ = 0, tex_h_ = 0;
     PixelFormat tex_format_ = PixelFormat::Bgra32;
     std::uint64_t last_frame_id_ = 0;
+    bool first_frame_logged_ = false;
 
     Microsoft::WRL::ComPtr<ID3D11Device> device_;
     Microsoft::WRL::ComPtr<ID3D11DeviceContext> context_;
