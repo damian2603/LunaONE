@@ -92,6 +92,7 @@ class LunaStreamSession
     {
         return keyboard_as_controller_.load() ? mouse_engaged_.load() : pointer_relative_.load();
     }
+    std::uint64_t PointerModeRevision() const { return pointer_mode_revision_.load(); }
     // The on-screen keyboard over the game, opened and closed with
     // View + Menu (Select + Start) pressed briefly: what to draw, nothing while it is
     // closed. The revision changes with what it shows, to redraw it then;
@@ -220,6 +221,7 @@ class LunaStreamSession
     bool motion_pending_ = false;
     std::atomic<bool> input_open_ {false};
     std::atomic<bool> pointer_relative_ {false};
+    std::atomic<std::uint64_t> pointer_mode_revision_ {0};
     std::atomic<bool> pointer_ack_ {false};
     // The pointer images Luna sent, by id, and the one to show (under mutex_).
     // A pointer named before its image arrived is asked for again.

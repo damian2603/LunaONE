@@ -764,10 +764,11 @@ class Player
     bool MouseButton(int button, bool down)
     {
         if (!Playing()) return false;
-        // A game with a captured mouse takes it back with the click.
-        if (down && session_.PointerRelative() && !captured_)
+        // A game with a captured mouse takes it back on click only when it was
+        // not freed by the shortcut or a visible menu cursor; otherwise clicks
+        // must reach menu buttons instead of being swallowed.
+        if (down && session_.PointerRelative() && !captured_ && !freed_)
         {
-            freed_ = false;
             Capture(true);
             return true;
         }
@@ -821,6 +822,7 @@ class Player
         RegisterRawInputDevices(&mouse, 1, sizeof mouse);
         if (capture)
         {
+            captured_cursor_rev_ = session_.CursorRevision();
             ClipToWindow();
             SetCursor(nullptr);
             shown_cursor_ = nullptr;
@@ -950,8 +952,21 @@ class Player
 
     void FreeMouse()
     {
-        freed_ = captured_;
-        if (freed_) Capture(false);
+        if (captured_)
+        {
+            freed_ = true;
+            freed_by_cursor_ = false;
+            freed_mode_rev_ = session_.PointerModeRevision();
+            Capture(false);
+            lunanx::LogRuntimeEvent("windows", "cursor_state", "freed_by=shortcut");
+        }
+        else if (freed_ && session_.PointerRelative())
+        {
+            freed_ = false;
+            freed_by_cursor_ = false;
+            Capture(true);
+            lunanx::LogRuntimeEvent("windows", "cursor_state", "recaptured_by=shortcut");
+        }
     }
 
     void Reactivate()
@@ -977,7 +992,51 @@ class Player
             if (!focused && focused_) LoseFocus();
             focused_ = focused;
             const bool relative = session_.PointerRelative();
-            if (!relative) freed_ = false;
+            const auto mode_rev = session_.PointerModeRevision();
+            const auto cur_rev = session_.CursorRevision();
+            if (!relative)
+            {
+                freed_ = false;
+                freed_by_cursor_ = false;
+            }
+            else if (freed_ && mode_rev != freed_mode_rev_)
+            {
+                freed_ = false;
+                freed_by_cursor_ = false;
+            }
+            else if (captured_ && cur_rev != captured_cursor_rev_)
+            {
+                // Some games switch to a visible UI cursor in menus without
+                // delivering pointer_mode(relative=0); reveal it automatically.
+                const auto img = session_.GameCursor();
+                if (img && !img->transparent)
+                {
+                    freed_ = true;
+                    freed_by_cursor_ = true;
+                    freed_mode_rev_ = mode_rev;
+                    freed_cursor_rev_ = cur_rev;
+                    lunanx::LogRuntimeEvent("windows", "cursor_state",
+                        "freed_by=game_cursor id=" + std::to_string(img->id));
+                }
+                else
+                {
+                    captured_cursor_rev_ = cur_rev;
+                }
+            }
+            else if (freed_by_cursor_ && cur_rev != freed_cursor_rev_)
+            {
+                const auto img = session_.GameCursor();
+                if (img && img->transparent)
+                {
+                    freed_ = false;
+                    freed_by_cursor_ = false;
+                    lunanx::LogRuntimeEvent("windows", "cursor_state", "recaptured_by=transparent_cursor");
+                }
+                else
+                {
+                    freed_cursor_rev_ = cur_rev;
+                }
+            }
             // The on-screen keyboard frees the mouse, to click its keys.
             Capture(focused && relative && !freed_ && Playing() && !keyboard_);
             if (captured_) ClipToWindow();
@@ -1549,7 +1608,8 @@ class Player
     bool audio_warning_ = false, started_ = false, stopping_ = false;
     // The mouse in the game: captured for games that ask for it, unless
     // Ctrl+Alt+Shift+Z freed it; the last position gives movements.
-    bool captured_ = false, freed_ = false, focused_ = true, have_mouse_ = false;
+    bool captured_ = false, freed_ = false, freed_by_cursor_ = false, focused_ = true, have_mouse_ = false;
+    std::uint64_t captured_cursor_rev_ = 0, freed_mode_rev_ = 0, freed_cursor_rev_ = 0;
     int mouse_x_ = 0, mouse_y_ = 0;
     // The game's pointer (null when it hides it), the revision and screen
     // density it was made for, and the one last set.

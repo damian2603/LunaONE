@@ -174,6 +174,7 @@ struct LunaStreamSession::Connection
             input::ParsePointerMode(reinterpret_cast<const std::uint8_t*>(data), size, mode))
         {
             self.owner.pointer_relative_.store(mode.relative);
+            self.owner.pointer_mode_revision_.fetch_add(1);
             if (mode.request_ack) self.owner.pointer_ack_.store(true);
             LogRuntimeEvent("luna", "pointer_mode", std::string("relative=") + (mode.relative ? "1" : "0") +
                 " ack=" + (mode.request_ack ? "1" : "0"));
