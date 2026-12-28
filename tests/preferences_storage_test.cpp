@@ -243,10 +243,12 @@ int main()
         std::getline(in, first);
         std::getline(in, second);
         in.close();
+        const auto prefix = std::string(" 60 40 0 35 0 0 0 0");
         const auto suffix = std::string(" 1 0 0");
-        assert(second.ends_with(" 60 40 0 35 0 0 0 0" + suffix));
+        const auto mark = second.rfind(prefix + suffix);
+        assert(mark != std::string::npos);
         std::ofstream out(directory / "playback_preferences.txt");
-        out << first << '\n' << second.substr(0, second.size() - suffix.size()) << '\n';
+        out << first << '\n' << second.substr(0, mark + prefix.size()) << '\n';
     }
     {
         const auto older = LoadPlaybackPreferences();

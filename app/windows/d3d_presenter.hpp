@@ -124,6 +124,7 @@ class D3dPresenter
         ps_yv12_.Reset();
         ps_bgra_.Reset();
         vs_.Reset();
+        rs_.Reset();
         ReleaseFrameTextures();
         swap_chain_.Reset();
         context_.Reset();
@@ -181,6 +182,9 @@ class D3dPresenter
         vp.MaxDepth = 1.f;
 
         context_->RSSetViewports(1, &vp);
+        context_->RSSetState(rs_.Get());
+        context_->OMSetBlendState(nullptr, nullptr, 0xffffffffu);
+        context_->OMSetDepthStencilState(nullptr, 0);
         context_->IASetInputLayout(nullptr);
         context_->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         context_->VSSetShader(vs_.Get(), nullptr, 0);
@@ -270,7 +274,8 @@ class D3dPresenter
 cbuffer CropCB : register(b0) { float4 crop; };
 struct VSOut { float4 pos : SV_Position; float2 uv : TEXCOORD0; };
 VSOut VSMain(uint id : SV_VertexID) {
-    float2 p = float2((id == 2) ? 3.0 : -1.0, (id == 1) ? -3.0 : 1.0);
+    // Clockwise in D3D11 NDC: (-1,1) -> (3,1) -> (-1,-3).
+    float2 p = float2((id == 1) ? 3.0 : -1.0, (id == 2) ? -3.0 : 1.0);
     VSOut o;
     o.pos = float4(p, 0.0, 1.0);
     float2 t = float2((p.x + 1.0) * 0.5, (1.0 - p.y) * 0.5);
@@ -321,6 +326,13 @@ float4 PSBgra(VSOut i) : SV_Target {
                                               nullptr, ps_yv12_.GetAddressOf())) ||
             FAILED(device_->CreatePixelShader(bgra_blob->GetBufferPointer(), bgra_blob->GetBufferSize(),
                                               nullptr, ps_bgra_.GetAddressOf())))
+            return false;
+
+        D3D11_RASTERIZER_DESC rs_desc{};
+        rs_desc.FillMode = D3D11_FILL_SOLID;
+        rs_desc.CullMode = D3D11_CULL_NONE;
+        rs_desc.DepthClipEnable = TRUE;
+        if (FAILED(device_->CreateRasterizerState(&rs_desc, rs_.GetAddressOf())))
             return false;
 
         D3D11_SAMPLER_DESC samp{};
@@ -552,6 +564,7 @@ float4 PSBgra(VSOut i) : SV_Target {
 
     Microsoft::WRL::ComPtr<ID3D11VertexShader> vs_;
     Microsoft::WRL::ComPtr<ID3D11PixelShader> ps_nv12_, ps_yv12_, ps_bgra_;
+    Microsoft::WRL::ComPtr<ID3D11RasterizerState> rs_;
     Microsoft::WRL::ComPtr<ID3D11SamplerState> sampler_;
     Microsoft::WRL::ComPtr<ID3D11Buffer> cb_;
 
