@@ -9,6 +9,7 @@
 #include "../desktop/sdl_controllers.hpp"
 #include "../desktop/touch_pad.hpp"
 #include "ui/game_keyboard.hpp"
+#include "d3d_presenter.hpp"
 #include "video_decoder.hpp"
 #include "keyboard_mouse.hpp"
 #include "artwork.hpp"
@@ -381,6 +382,7 @@ class Player
         Capture(false);
         StopInput();
         ReleaseBackBuffer();
+        d3d_.Reset();
         if (cleanup_.joinable())
             cleanup_.join();
         else if (started_)
@@ -422,6 +424,18 @@ class Player
                 CoUninitialize();
                 return bitmap;
             });
+        // Initialize D3D11 + Direct2D factories before creating the decoder
+        // so frames flow as raw NV12/YV12 straight to the GPU shader (no CPU
+        // YUV->RGB loop, no GDI HALFTONE StretchDIBits bottleneck).
+        if (!d2d_)
+            D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, d2d_.GetAddressOf());
+        if (!write_)
+            DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
+                                reinterpret_cast<IUnknown**>(write_.GetAddressOf()));
+        const bool gpu_ready = d3d_.Init(window_, d2d_.Get());
+        if (!gpu_ready)
+            lunanx::LogRuntimeEvent("windows", "renderer", "gdi_coloroncolor_fallback");
+
         video_ = std::make_unique<VideoDecoder>([this, target = window_](std::shared_ptr<const VideoFrame> frame) {
             bool notify;
             {
@@ -431,7 +445,7 @@ class Player
             }
             if (notify)
                 PostMessageW(target, new_frame, 0, 0);
-        }, lunanx::ResolvedPlaybackPreferences(lunanx::LoadPlaybackPreferences()).fps);
+        }, lunanx::ResolvedPlaybackPreferences(lunanx::LoadPlaybackPreferences()).fps, gpu_ready);
         if (!SetTimer(window_, 1, 10, nullptr))
             throw std::runtime_error(lunanx::Tr("Impossible de démarrer la lecture LunaONE."));
         EnableWindow(owner_, FALSE);
@@ -1242,14 +1256,90 @@ class Player
         const HDC window_dc = BeginPaint(window_, &paint);
         RECT bounds{};
         GetClientRect(window_, &bounds);
+        keyboard_ = Playing() ? session_.Keyboard() : std::nullopt;
+        const auto* frame = displayed_frame_.get();
+
+        // Fast GPU path: D3D11 flip-model swap chain + NV12/YV12 shader + Direct2D overlay.
+        if (frame && d3d_.Ready() && bounds.right > 0 && bounds.bottom > 0)
+        {
+            const bool need_overlay = touch_ || keyboard_ || !hud_.empty();
+            std::function<void(ID2D1RenderTarget*)> overlay;
+            if (need_overlay)
+            {
+                overlay = [this, bounds](ID2D1RenderTarget* target) {
+                    if (touch_) LayoutTouch();
+                    if ((touch_ || keyboard_) && d2d_ && write_)
+                    {
+                        Direct2DCanvas canvas(target, d2d_.Get(), write_.Get());
+                        if (canvas.Ready() && touch_) touch_->Paint(canvas);
+                        if (canvas.Ready() && keyboard_)
+                            lunanx::ui::PaintGameKeyboard(canvas, *keyboard_, static_cast<float>(bounds.right),
+                                                          static_cast<float>(bounds.bottom), KeyboardUnit());
+                    }
+                    if (!hud_.empty() && write_)
+                    {
+                        ComPtr<IDWriteTextFormat> fmt;
+                        ComPtr<ID2D1SolidColorBrush> bg, fg;
+                        if (SUCCEEDED(write_->CreateTextFormat(L"Segoe UI", nullptr, DWRITE_FONT_WEIGHT_SEMI_BOLD,
+                                                               DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL,
+                                                               12.f, L"", fmt.GetAddressOf())) &&
+                            SUCCEEDED(target->CreateSolidColorBrush(D2D1_COLOR_F{0.f, 0.f, 0.f, 0.78f}, bg.GetAddressOf())) &&
+                            SUCCEEDED(target->CreateSolidColorBrush(D2D1_COLOR_F{1.f, 1.f, 1.f, 1.f}, fg.GetAddressOf())))
+                        {
+                            ComPtr<IDWriteTextLayout> layout;
+                            if (SUCCEEDED(write_->CreateTextLayout(hud_.c_str(), static_cast<UINT32>(hud_.size()),
+                                                                   fmt.Get(), static_cast<float>(bounds.right), 100.f,
+                                                                   layout.GetAddressOf())))
+                            {
+                                layout->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+                                DWRITE_TEXT_METRICS m{};
+                                if (SUCCEEDED(layout->GetMetrics(&m)))
+                                {
+                                    const float right = static_cast<float>(bounds.right) - 12.f;
+                                    const float left = right - m.width - 16.f;
+                                    const float top = 12.f;
+                                    const float bottom = top + m.height + 12.f;
+                                    target->FillRectangle(D2D1_RECT_F{left, top, right, bottom}, bg.Get());
+                                    target->DrawTextLayout(D2D1_POINT_2F{left + 8.f, top + 6.f}, layout.Get(), fg.Get());
+                                }
+                            }
+                        }
+                    }
+                };
+            }
+            if (d3d_.Render(bounds, *frame, overlay))
+            {
+                if (frame != last_painted_.get())
+                {
+                    const auto now = Clock::now();
+                    if (!displayed_++)
+                        first_frame_ = now;
+                    else
+                        max_frame_gap_ = std::max(max_frame_gap_, std::chrono::duration_cast<std::chrono::milliseconds>(now - last_frame_));
+                    last_frame_ = now;
+                    last_painted_ = displayed_frame_;
+                }
+                EndPaint(window_, &paint);
+                return;
+            }
+            // GPU device lost or failed: fall back to GDI COLORONCOLOR + BGRA32.
+            d3d_.Reset();
+            if (video_)
+                video_->SetRawYuv(false);
+            lunanx::LogRuntimeEvent("windows", "renderer", "d3d11_lost_fallback_gdi");
+            if (frame->format != PixelFormat::Bgra32)
+            {
+                EndPaint(window_, &paint);
+                return;
+            }
+        }
+
         // With the on-screen controller, the picture and the controller are
         // drawn off screen and shown together, so that it never flickers.
         // The on-screen keyboard (View + Menu) goes over the picture the same way.
-        keyboard_ = Playing() ? session_.Keyboard() : std::nullopt;
         const bool layered = (touch_ || keyboard_) && Playing() && bounds.right > 0 && bounds.bottom > 0 &&
                              BackBuffer(window_dc, bounds);
         const HDC dc = layered ? back_dc_ : window_dc;
-        const auto* frame = displayed_frame_.get();
         if (!frame)
         {
             FillRect(dc, &bounds, static_cast<HBRUSH>(GetStockObject(BLACK_BRUSH)));
@@ -1317,6 +1407,11 @@ class Player
             for (const auto& bar : bars)
                 if (!IsRectEmpty(&bar))
                     FillRect(dc, &bar, black);
+            if (frame->format != PixelFormat::Bgra32 || frame->pixels.empty())
+            {
+                EndPaint(window_, &paint);
+                return;
+            }
             BITMAPINFO bitmap{};
             bitmap.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
             bitmap.bmiHeader.biWidth = frame->width;
@@ -1324,8 +1419,8 @@ class Player
             bitmap.bmiHeader.biPlanes = 1;
             bitmap.bmiHeader.biBitCount = 32;
             bitmap.bmiHeader.biCompression = BI_RGB;
-            SetStretchBltMode(dc, HALFTONE);
-            SetBrushOrgEx(dc, 0, 0, nullptr);
+            // COLORONCOLOR avoids the ~40 ms CPU stall of HALFTONE in fullscreen.
+            SetStretchBltMode(dc, COLORONCOLOR);
             const int drawn = StretchDIBits(dc, picture.left, picture.top, width, height, 0, 0,
                 frame->width, frame->height, frame->pixels.data(), &bitmap, DIB_RGB_COLORS, SRCCOPY);
             if (drawn > 0 && frame != last_painted_.get())
@@ -1479,6 +1574,7 @@ class Player
     ComPtr<ID2D1Factory> d2d_;
     ComPtr<IDWriteFactory> write_;
     ComPtr<ID2D1DCRenderTarget> touch_target_;
+    D3dPresenter d3d_;
     std::string error_;
 };
 } // namespace

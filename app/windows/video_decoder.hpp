@@ -17,10 +17,20 @@
 
 namespace lunaone::windows
 {
+enum class PixelFormat { Bgra32, Nv12, Yv12 };
+
 struct VideoFrame
 {
+    std::uint64_t id = 0;
     int width = 0;
     int height = 0;
+    int surface_width = 0;
+    int surface_height = 0;
+    int crop_x = 0;
+    int crop_y = 0;
+    int stride = 0;
+    PixelFormat format = PixelFormat::Bgra32;
+    std::vector<std::uint8_t> planes;
     std::vector<std::uint32_t> pixels;
 };
 
@@ -28,10 +38,11 @@ class VideoDecoder
 {
   public:
     using FrameReady = std::function<void(std::shared_ptr<const VideoFrame>)>;
-    VideoDecoder(FrameReady ready, int fps);
+    VideoDecoder(FrameReady ready, int fps, bool raw_yuv = false);
     ~VideoDecoder();
 
     bool Submit(std::span<const std::uint8_t> bytes, std::uint32_t timestamp);
+    void SetRawYuv(bool enabled) { raw_yuv_.store(enabled, std::memory_order_relaxed); }
     bool Ready() const { return ready_.load(); }
     std::string Error() const;
 
@@ -59,6 +70,7 @@ class VideoDecoder
     bool stopping_ = false;
     bool needs_keyframe_ = true;
     std::atomic_bool ready_ = false;
+    std::atomic_bool raw_yuv_ = false;
     std::thread worker_;
 };
 } // namespace lunaone::windows

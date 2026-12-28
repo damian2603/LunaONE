@@ -230,7 +230,8 @@ if(LUNACORE_BUILD_WINDOWS_APP)
     target_compile_definitions(lunaone_windows PRIVATE UNICODE _UNICODE NOMINMAX WIN32_LEAN_AND_MEAN
         _WIN32_WINNT=0x0A00 WINVER=0x0A00 SDL_MAIN_HANDLED)
     target_link_libraries(lunaone_windows PRIVATE lunaone_stream opus CURL::libcurl Threads::Threads SDL2::SDL2-static
-        comctl32 shell32 gdi32 user32 ole32 uuid mfuuid wmcodecdspuuid winmm iphlpapi ws2_32 windowscodecs d2d1 dwrite)
+        comctl32 shell32 gdi32 user32 ole32 uuid mfuuid wmcodecdspuuid winmm iphlpapi ws2_32 windowscodecs
+        d2d1 dwrite d3d11 dxgi d3dcompiler)
     # The library shows the logo from LunaONE.png beside the executable.
     add_custom_command(TARGET lunaone_windows POST_BUILD COMMAND ${CMAKE_COMMAND} -E copy_if_different
         "${CMAKE_CURRENT_SOURCE_DIR}/app/resources/LunaONE.png" "$<TARGET_FILE_DIR:lunaone_windows>/LunaONE.png")

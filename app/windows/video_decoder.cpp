@@ -100,8 +100,9 @@ class MediaFoundation
 class Transform
 {
   public:
-    Transform(const MediaFoundation& system, const VideoDecoder::FrameReady& ready, bool compatibility = false)
-        : system_(system), ready_(ready), compatibility_(compatibility)
+    Transform(const MediaFoundation& system, const VideoDecoder::FrameReady& ready,
+              const std::atomic_bool& raw_yuv, bool compatibility = false)
+        : system_(system), ready_(ready), raw_yuv_(raw_yuv), compatibility_(compatibility)
     {
         Check(CoCreateInstance(CLSID_CMSH264DecoderMFT, nullptr, CLSCTX_INPROC_SERVER,
                                IID_PPV_ARGS(decoder_.GetAddressOf())), "Windows H.264 decoder creation");
@@ -109,11 +110,12 @@ class Transform
         // default: the low latency mode, and the deblocking filter, which the
         // decoder's fast decode mode skips when it is turned off.
         const auto settings = lunanx::LoadPlaybackPreferences();
+        const bool try_hw = !compatibility_ && settings.decoder != lunanx::PlaybackDecoder::Software;
         ComPtr<IMFAttributes> attributes;
         if (SUCCEEDED(decoder_->GetAttributes(attributes.GetAddressOf())))
         {
             constexpr GUID acceleration{STATIC_CODECAPI_AVDecVideoAcceleration_H264};
-            attributes->SetUINT32(acceleration, FALSE);
+            attributes->SetUINT32(acceleration, try_hw ? TRUE : FALSE);
             if (!compatibility_ && settings.low_delay)
                 attributes->SetUINT32(MF_LOW_LATENCY, TRUE);
         }
@@ -137,6 +139,7 @@ class Transform
         }
         lunanx::LogRuntimeEvent("windows", "decoder_tuning",
                                 std::string("low_delay=") + (settings.low_delay && !compatibility_ ? "1" : "0") +
+                                " hw=" + (try_hw ? "1" : "0") +
                                 " deblocking=" + (settings.deblocking ? "1" : deblocking_skipped ? "0" : "unsupported"));
 
         ComPtr<IMFMediaType> type;
@@ -331,18 +334,36 @@ class Transform
         Check(sample->ConvertToContiguousBuffer(buffer.GetAddressOf()), "video buffer access");
         ComPtr<IMF2DBuffer> planes;
         auto frame = std::make_shared<VideoFrame>();
+        frame->id = ++next_frame_id_;
         frame->width = static_cast<int>(shown_width_);
         frame->height = static_cast<int>(shown_height_);
-        frame->pixels.resize(static_cast<std::size_t>(shown_width_) * shown_height_);
+        frame->surface_width = static_cast<int>(width_);
+        frame->surface_height = static_cast<int>(height_);
+        frame->crop_x = static_cast<int>(shown_x_);
+        frame->crop_y = static_cast<int>(shown_y_);
+        const bool want_raw = raw_yuv_.load(std::memory_order_relaxed);
+        const std::size_t required = static_cast<std::size_t>(width_) * height_ * 3 / 2;
         if (SUCCEEDED(buffer.As(&planes)))
         {
             DWORD bytes;
             Check(planes->GetContiguousLength(&bytes), "NV12 plane size");
-            if (bytes < width_ * height_ * 3 / 2)
+            if (bytes < required)
                 throw std::runtime_error(lunanx::Tr("Le décodeur vidéo Windows a échoué.") + " (incomplete picture)");
-            contiguous_.resize(bytes);
-            Check(planes->ContiguousCopyTo(contiguous_.data(), bytes), "video plane copy");
-            Convert(contiguous_.data(), width_, *frame);
+            if (want_raw)
+            {
+                frame->format = planar_ ? PixelFormat::Yv12 : PixelFormat::Nv12;
+                frame->stride = static_cast<int>(width_);
+                frame->planes.resize(bytes);
+                Check(planes->ContiguousCopyTo(frame->planes.data(), bytes), "video plane copy");
+            }
+            else
+            {
+                frame->format = PixelFormat::Bgra32;
+                frame->pixels.resize(static_cast<std::size_t>(shown_width_) * shown_height_);
+                contiguous_.resize(bytes);
+                Check(planes->ContiguousCopyTo(contiguous_.data(), bytes), "video plane copy");
+                Convert(contiguous_.data(), width_, *frame);
+            }
         }
         else
         {
@@ -350,10 +371,24 @@ class Transform
             DWORD count;
             Check(buffer->Lock(&bytes, nullptr, &count), "video plane read");
             const UINT32 stride = count >= stride_ * height_ * 3 / 2 ? stride_ : width_;
-            if (count >= stride * height_ * 3 / 2)
-                Convert(bytes, stride, *frame);
+            const std::size_t needed = static_cast<std::size_t>(stride) * height_ * 3 / 2;
+            if (count >= needed)
+            {
+                if (want_raw)
+                {
+                    frame->format = planar_ ? PixelFormat::Yv12 : PixelFormat::Nv12;
+                    frame->stride = static_cast<int>(stride);
+                    frame->planes.assign(bytes, bytes + needed);
+                }
+                else
+                {
+                    frame->format = PixelFormat::Bgra32;
+                    frame->pixels.resize(static_cast<std::size_t>(shown_width_) * shown_height_);
+                    Convert(bytes, stride, *frame);
+                }
+            }
             buffer->Unlock();
-            if (count < stride * height_ * 3 / 2)
+            if (count < needed)
                 throw std::runtime_error(lunanx::Tr("Le décodeur vidéo Windows a échoué.") + " (incomplete picture)");
         }
         ready_(std::move(frame));
@@ -393,6 +428,7 @@ class Transform
 
     const MediaFoundation& system_;
     const VideoDecoder::FrameReady& ready_;
+    const std::atomic_bool& raw_yuv_;
     ComPtr<IMFTransform> decoder_;
     ComPtr<IMFSample> output_sample_;
     ComPtr<IMFMediaBuffer> output_buffer_;
@@ -402,6 +438,7 @@ class Transform
     UINT32 requested_width_ = 0, requested_height_ = 0;
     UINT32 shown_x_ = 0, shown_y_ = 0, shown_width_ = 0, shown_height_ = 0;
     std::uint32_t first_timestamp_ = 0;
+    std::uint64_t next_frame_id_ = 0;
     bool first_packet_ = true;
     bool planar_ = false;
     bool compatibility_ = false;
@@ -417,9 +454,9 @@ std::size_t NextNal(std::span<const std::uint8_t> bytes, std::size_t from)
 }
 } // namespace
 
-VideoDecoder::VideoDecoder(FrameReady ready, int fps)
+VideoDecoder::VideoDecoder(FrameReady ready, int fps, bool raw_yuv)
     : frame_ready_(std::move(ready)), queue_limit_(lunanx::video::MaximumBurstAccessUnits(fps)),
-      worker_(&VideoDecoder::Decode, this)
+      raw_yuv_(raw_yuv), worker_(&VideoDecoder::Decode, this)
 {
 }
 
@@ -504,8 +541,18 @@ void VideoDecoder::Decode()
     try
     {
         const MediaFoundation system;
-        auto decoder = std::make_unique<Transform>(system, frame_ready_);
         bool compatibility = false;
+        std::unique_ptr<Transform> decoder;
+        try
+        {
+            decoder = std::make_unique<Transform>(system, frame_ready_, raw_yuv_, false);
+        }
+        catch (const std::exception& error)
+        {
+            compatibility = true;
+            lunanx::LogRuntimeEvent("windows", "decoder_compatibility_init", error.what());
+            decoder = std::make_unique<Transform>(system, frame_ready_, raw_yuv_, true);
+        }
         ready_ = true;
         for (;;)
         {
@@ -529,7 +576,7 @@ void VideoDecoder::Decode()
                     throw;
                 compatibility = true;
                 lunanx::LogRuntimeEvent("windows", "decoder_compatibility", error.what());
-                decoder = std::make_unique<Transform>(system, frame_ready_, true);
+                decoder = std::make_unique<Transform>(system, frame_ready_, raw_yuv_, true);
                 if (packet.keyframe)
                     decoder->Submit(packet.bytes, packet.timestamp, true);
                 else
