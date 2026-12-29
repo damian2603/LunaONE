@@ -146,6 +146,16 @@ typedef enum SctpDataPpid {
 #define SCTP_MAX_STREAMS 5
 /* The largest message put back together from fragments: a 256 x 256 cursor. */
 #define SCTP_REASSEMBLY_MAX (264 * 1024)
+#define SCTP_RETX_WINDOW 128
+
+typedef struct {
+  uint32_t tsn;
+  uint32_t last_sent_ms;
+  uint16_t len;
+  uint8_t used;
+  uint8_t tries;
+  uint8_t bytes[CONFIG_MTU];
+} SctpRetxEntry;
 
 typedef struct {
   char label[32];  // Stream label
@@ -182,6 +192,12 @@ typedef struct Sctp {
   uint32_t reassembly_next_tsn;
   size_t reassembly_len;
   uint8_t reassembly[SCTP_REASSEMBLY_MAX];
+
+  /* Outbound DATA retransmission buffer for the internal SCTP stack so a lost
+   * upstream input/control packet cannot stall the server's receive window. */
+  SctpRetxEntry retx[SCTP_RETX_WINDOW];
+  uint32_t last_retx_check_ms;
+  uint32_t retx_sent_count;
 } Sctp;
 
 int sctp_create_association(Sctp* sctp, DtlsSrtp* dtls_srtp);
@@ -197,6 +213,8 @@ int sctp_is_connected(Sctp* sctp);
 int sctp_get_rtt_ms(Sctp* sctp);
 
 void sctp_incoming_data(Sctp* sctp, char* buf, size_t len);
+
+void sctp_tick(Sctp* sctp, uint32_t now_ms);
 
 int sctp_outgoing_data(Sctp* sctp, char* buf, size_t len, SctpDataPpid ppid, uint16_t sid);
 

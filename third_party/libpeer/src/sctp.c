@@ -170,6 +170,117 @@ static int sctp_outgoing_data_cb(void* userdata, void* buf, size_t len, uint8_t 
   return written < 0 ? written : 0;
 }
 
+#if !CONFIG_USE_USRSCTP
+static uint32_t sctp_clamp_u32(uint32_t value, uint32_t min_v, uint32_t max_v) {
+  if (value < min_v) return min_v;
+  if (value > max_v) return max_v;
+  return value;
+}
+
+static uint16_t sctp_read_be16(const uint8_t* p) {
+  return (uint16_t)(((uint16_t)p[0] << 8) | p[1]);
+}
+
+static void sctp_retx_record(Sctp* sctp, uint32_t tsn, const uint8_t* data, size_t len, uint32_t now_ms) {
+  if (!sctp || !data || len == 0 || len > CONFIG_MTU)
+    return;
+  SctpRetxEntry* entry = &sctp->retx[tsn % SCTP_RETX_WINDOW];
+  // Do not evict a recent unacked chunk while it is still waiting for SACK/RTO.
+  if (entry->used && (uint32_t)(now_ms - entry->last_sent_ms) < 2000u)
+    return;
+  entry->tsn = tsn;
+  entry->last_sent_ms = now_ms;
+  entry->len = (uint16_t)len;
+  entry->used = 1;
+  entry->tries = 0;
+  memcpy(entry->bytes, data, len);
+}
+
+static void sctp_retx_on_sack(Sctp* sctp, uint32_t cum_tsn_ack, const uint8_t* blocks,
+                              uint16_t num_gaps, uint32_t now_ms) {
+  uint32_t highest_acked = cum_tsn_ack;
+  for (size_t i = 0; i < SCTP_RETX_WINDOW; ++i) {
+    SctpRetxEntry* e = &sctp->retx[i];
+    if (e->used && (int32_t)(cum_tsn_ack - e->tsn) >= 0)
+      e->used = 0;
+  }
+  for (uint16_t g = 0; g < num_gaps; ++g) {
+    const uint16_t start = sctp_read_be16(blocks + (size_t)g * 4u);
+    const uint16_t end = sctp_read_be16(blocks + (size_t)g * 4u + 2u);
+    if (end < start)
+      continue;
+    const uint32_t gap_start = cum_tsn_ack + start;
+    const uint32_t gap_end = cum_tsn_ack + end;
+    if ((int32_t)(gap_end - highest_acked) > 0)
+      highest_acked = gap_end;
+    for (size_t i = 0; i < SCTP_RETX_WINDOW; ++i) {
+      SctpRetxEntry* e = &sctp->retx[i];
+      if (e->used && (int32_t)(e->tsn - gap_start) >= 0 && (int32_t)(gap_end - e->tsn) >= 0)
+        e->used = 0;
+    }
+  }
+  if (!sctp->dtls_srtp || num_gaps == 0)
+    return;
+  const uint32_t retry_ms = sctp_clamp_u32(sctp->smoothed_rtt_ms + 15u, 40u, 250u);
+  unsigned resent = 0;
+  for (size_t i = 0; i < SCTP_RETX_WINDOW && resent < 4u; ++i) {
+    SctpRetxEntry* e = &sctp->retx[i];
+    if (!e->used || (int32_t)(highest_acked - e->tsn) <= 0)
+      continue;
+    if ((uint32_t)(now_ms - e->last_sent_ms) < retry_ms)
+      continue;
+    if (e->tries >= 10u) {
+      e->used = 0;
+      continue;
+    }
+    e->tries++;
+    e->last_sent_ms = now_ms;
+    dtls_srtp_write(sctp->dtls_srtp, e->bytes, e->len);
+    sctp->retx_sent_count++;
+    resent++;
+  }
+}
+#endif
+
+void sctp_tick(Sctp* sctp, uint32_t now_ms) {
+#if !CONFIG_USE_USRSCTP
+  if (!sctp || !sctp->connected || !sctp->dtls_srtp)
+    return;
+  if (sctp->last_retx_check_ms != 0 && (uint32_t)(now_ms - sctp->last_retx_check_ms) < 25u)
+    return;
+  sctp->last_retx_check_ms = now_ms;
+  const uint32_t rto_ms = sctp_clamp_u32(sctp->smoothed_rtt_ms * 2u + 80u, 200u, 1000u);
+  // Retransmit up to 2 oldest stalled chunks per tick to clear any lost TSN + SACK.
+  for (unsigned sent = 0; sent < 2u; ++sent) {
+    SctpRetxEntry* oldest = NULL;
+    uint32_t oldest_age = 0;
+    for (size_t i = 0; i < SCTP_RETX_WINDOW; ++i) {
+      SctpRetxEntry* e = &sctp->retx[i];
+      if (!e->used)
+        continue;
+      const uint32_t age = (uint32_t)(now_ms - e->last_sent_ms);
+      if (age >= rto_ms && age >= oldest_age) {
+        oldest = e;
+        oldest_age = age;
+      }
+    }
+    if (!oldest)
+      break;
+    if (oldest->tries >= 10u) {
+      oldest->used = 0;
+      continue;
+    }
+    oldest->tries++;
+    oldest->last_sent_ms = now_ms;
+    dtls_srtp_write(sctp->dtls_srtp, oldest->bytes, oldest->len);
+    sctp->retx_sent_count++;
+  }
+#else
+  (void)sctp;
+  (void)now_ms;
+#endif
+}
+
 int sctp_outgoing_data(Sctp* sctp, char* buf, size_t len, SctpDataPpid ppid, uint16_t sid) {
 #if CONFIG_USE_USRSCTP
   int res;
@@ -207,8 +318,9 @@ int sctp_outgoing_data(Sctp* sctp, char* buf, size_t len, SctpDataPpid ppid, uin
   chunk->ppid = htonl(ppid);
 
   while (len > payload_max) {
+    const uint32_t sent_tsn = sctp->tsn++;
     chunk->length = htons(payload_max + sizeof(SctpDataChunk));
-    chunk->tsn = htonl(sctp->tsn++);
+    chunk->tsn = htonl(sent_tsn);
     memcpy(chunk->data, buf + pos, payload_max);
     packet->header.checksum = 0;
 
@@ -216,17 +328,20 @@ int sctp_outgoing_data(Sctp* sctp, char* buf, size_t len, SctpDataPpid ppid, uin
 
     if (sctp_outgoing_data_cb(sctp, sctp->buf, SCTP_MTU, 0, 0) < 0)
       return -1;
-    sctp->last_outbound_tsn = ntohl(chunk->tsn);
-    sctp->last_outbound_sent_ms = ports_get_epoch_time();
+    const uint32_t now_ms = ports_get_epoch_time();
+    sctp_retx_record(sctp, sent_tsn, sctp->buf, SCTP_MTU, now_ms);
+    sctp->last_outbound_tsn = sent_tsn;
+    sctp->last_outbound_sent_ms = now_ms;
     chunk->iube = 0x04;
     len -= payload_max;
     pos += payload_max;
   }
 
   if (len > 0) {
+    const uint32_t sent_tsn = sctp->tsn++;
     chunk->length = htons(len + sizeof(SctpDataChunk));
     chunk->iube++;
-    chunk->tsn = htonl(sctp->tsn++);
+    chunk->tsn = htonl(sent_tsn);
     memset(chunk->data, 0, payload_max);
     memcpy(chunk->data, buf + pos, len);
     packet->header.checksum = 0;
@@ -237,8 +352,10 @@ int sctp_outgoing_data(Sctp* sctp, char* buf, size_t len, SctpDataPpid ppid, uin
 
     if (sctp_outgoing_data_cb(sctp, sctp->buf, padding_len, 0, 0) < 0)
       return -1;
-    sctp->last_outbound_tsn = ntohl(chunk->tsn);
-    sctp->last_outbound_sent_ms = ports_get_epoch_time();
+    const uint32_t now_ms = ports_get_epoch_time();
+    sctp_retx_record(sctp, sent_tsn, sctp->buf, padding_len, now_ms);
+    sctp->last_outbound_tsn = sent_tsn;
+    sctp->last_outbound_sent_ms = now_ms;
   }
   return (int)original_len;
 #endif
@@ -350,8 +467,12 @@ void sctp_incoming_data(Sctp* sctp, char* buf, size_t len) {
 
   // prepare outgoing packet
   memset(sctp->buf, 0, sizeof(sctp->buf));
-  while ((4 * (pos + 3) / 4) < len) {
+  while (pos + sizeof(SctpChunkCommon) <= len) {
+    length = 0;
     chunk_common = (SctpChunkCommon*)(buf + pos);
+    const size_t raw_chunk_len = ntohs(chunk_common->length);
+    if (raw_chunk_len < sizeof(SctpChunkCommon) || raw_chunk_len > len - pos)
+      break;
 
     switch (chunk_common->type) {
       case SCTP_DATA: {
@@ -479,12 +600,14 @@ void sctp_incoming_data(Sctp* sctp, char* buf, size_t len) {
                       ntohl(sctp->verification_tag), ntohs(param->length) - 4);
       } break;
       case SCTP_SACK: {
+        if (raw_chunk_len < 16)
+          break;
         SctpSackChunk* sack = (SctpSackChunk*)(buf + pos);
+        const uint32_t cum_tsn_ack = ntohl(sack->cumulative_tsn_ack);
+        const uint32_t now_ms = ports_get_epoch_time();
         if (sctp->last_outbound_sent_ms != 0 &&
-            (int32_t)(ntohl(sack->cumulative_tsn_ack) -
-                      sctp->last_outbound_tsn) >= 0) {
-          const uint32_t sample_ms =
-              ports_get_epoch_time() - sctp->last_outbound_sent_ms;
+            (int32_t)(cum_tsn_ack - sctp->last_outbound_tsn) >= 0) {
+          const uint32_t sample_ms = now_ms - sctp->last_outbound_sent_ms;
           if (sample_ms > 0 && sample_ms <= 5000) {
             sctp->smoothed_rtt_ms = sctp->smoothed_rtt_ms == 0
                 ? sample_ms
@@ -492,35 +615,18 @@ void sctp_incoming_data(Sctp* sctp, char* buf, size_t len) {
           }
           sctp->last_outbound_sent_ms = 0;
         }
-#if 0
-        LOGD("SCTP_SACK");
-        LOGD("cumulative_tsn_ack %d", ntohl(sack->cumulative_tsn_ack));
-        LOGD("a_rwnd %d", ntohl(sack->a_rwnd));
-        LOGD("number_of_gap_ack_blocks %d", sack->number_of_gap_ack_blocks);
-        LOGD("number_of_dup_tsns %d", sack->number_of_dup_tsns);
-#endif
-// XXX: unordered sequence
-#if 0
-        if (sack->number_of_gap_ack_blocks > 0) {
-
-          int blocks = ntohs(sack->number_of_gap_ack_blocks);
-          LOGW("cumulative_tsn_ack: %ld, number_of_gap_ack_blocks: %d",
-           ntohl(sack->cumulative_tsn_ack), blocks);
-
-          for (int i = 0; i < blocks; i++) {
-
-            uint16_t *start = (uint16_t*)sack->blocks + i*2;
-            uint16_t *end = (uint16_t*)sack->blocks + i*2 + 1;
-            LOGW("start: %d, end: %d", ntohs(*start), ntohs(*end));
-            sctp->tsn = ntohl(sack->cumulative_tsn_ack) + 1;// + (*start) - 1;
-          }
-        } else if (sack->number_of_dup_tsns > 0) {
-
-          LOGW("cumulative_tsn_ack: %ld, number_of_dup_tsns: %d",
-           ntohl(sack->cumulative_tsn_ack),
-           ntohs(sack->number_of_dup_tsns));
+        uint16_t num_gaps = ntohs(sack->number_of_gap_ack_blocks);
+        const uint16_t max_gaps = (uint16_t)((raw_chunk_len - 16) / 4);
+        if (num_gaps > max_gaps)
+          num_gaps = max_gaps;
+        sctp_retx_on_sack(sctp, cum_tsn_ack, sack->blocks, num_gaps, now_ms);
+      } break;
+      case SCTP_HEARTBEAT: {
+        if (raw_chunk_len <= sizeof(sctp->buf) - sizeof(SctpHeader)) {
+          memcpy(out_packet->chunks, chunk_common, raw_chunk_len);
+          out_packet->chunks[0] = SCTP_HEARTBEAT_ACK;
+          length = sizeof(SctpHeader) + raw_chunk_len;
         }
-#endif
       } break;
       case SCTP_COOKIE_ECHO: {
         LOGD("SCTP_COOKIE_ECHO");
@@ -579,7 +685,7 @@ void sctp_incoming_data(Sctp* sctp, char* buf, size_t len) {
       }
       // sctp_outgoing_data_cb(sctp, sctp->buf, SCTP_MTU, 0, 0);
     }
-    pos += ntohs(chunk_common->length);
+    pos += (raw_chunk_len + 3u) & ~3u;
   }
 #endif
 }
@@ -701,6 +807,9 @@ int sctp_create_association(Sctp* sctp, DtlsSrtp* dtls_srtp) {
   sctp->local_port = 5000;
   sctp->remote_port = 5000;
   sctp->tsn = 1234;
+  memset(sctp->retx, 0, sizeof(sctp->retx));
+  sctp->last_retx_check_ms = 0;
+  sctp->retx_sent_count = 0;
 #if CONFIG_USE_USRSCTP
   int ret = -1;
   usrsctp_sysctl_set_sctp_ecn_enable(0);

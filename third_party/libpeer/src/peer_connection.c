@@ -1179,8 +1179,10 @@ static int peer_connection_send_rtcp_nack(PeerConnection* pc, uint32_t ssrc,
 
 void peer_connection_flush_pending_media(PeerConnection* pc) {
   if (pc->state == PEER_CONNECTION_COMPLETED) {
-    rtp_decoder_expire_gap(&pc->vrtp_decoder, ports_get_epoch_time());
+    const uint32_t now_ms = ports_get_epoch_time();
+    rtp_decoder_expire_gap(&pc->vrtp_decoder, now_ms);
     peer_connection_maybe_send_video_nack(pc);
+    sctp_tick(&pc->sctp, now_ms);
   }
 }
 
