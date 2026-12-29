@@ -1096,13 +1096,15 @@ class Player
             changed = touch_->Hold() || changed;
             if (changed) InvalidateRect(window_, nullptr, FALSE);
         }
-        overlay_.Sample({session_.Stats().received_bytes, displayed_});
+        const auto stats = session_.Stats();
+        overlay_.Sample({stats.received_bytes, displayed_});
         if (overlay_.Visible() && (hud_.empty() || now >= next_hud_))
         {
             SYSTEM_POWER_STATUS power{};
             const int battery = GetSystemPowerStatus(&power) && power.BatteryFlag != 128 &&
                 power.BatteryLifePercent <= 100 ? power.BatteryLifePercent : -1;
-            hud_ = Wide(overlay_.Format(Connection(), battery, displayed_frame_ ? displayed_frame_->height : 0));
+            hud_ = Wide(overlay_.Format(Connection(), battery, displayed_frame_ ? displayed_frame_->height : 0,
+                                        stats.transport_rtt_ms));
             next_hud_ = now + 1s;
             InvalidateRect(window_, nullptr, FALSE);
         }

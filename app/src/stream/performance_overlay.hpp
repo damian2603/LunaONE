@@ -74,7 +74,8 @@ class PerformanceOverlay
 
     bool Visible() const { return visible_.load(); }
 
-    std::string Format(const std::string& connection = {}, int battery_percent = -1, int decoded_height = 0) const
+    std::string Format(const std::string& connection = {}, int battery_percent = -1, int decoded_height = 0,
+                       int latency_ms = -1) const
     {
         char rates[64];
         if (sampler_.ready())
@@ -82,6 +83,8 @@ class PerformanceOverlay
         else
             std::snprintf(rates, sizeof(rates), "– FPS · – Mbps");
         std::string result = (decoded_height > 0 ? std::to_string(decoded_height) + "p · " : "") + std::string(rates);
+        if (latency_ms >= 0)
+            result += " · " + std::to_string(latency_ms) + " ms";
         if (!connection.empty())
             result += " · " + connection;
         if (battery_percent >= 0 && battery_percent <= 100)
